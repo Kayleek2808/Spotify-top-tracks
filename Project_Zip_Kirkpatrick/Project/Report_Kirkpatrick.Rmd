@@ -1,0 +1,248 @@
+---
+title: "Top Spotify Hits in the United States"
+author: "Kaylee Kirkpatrick"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: cosmo
+---
+
+
+## Libraries
+
+```{r setup}
+library(knitr)      # Formats tables in the knitted report
+library(dplyr)      # Selects, groups, and summarizes observations
+library(ggplot2)    # Builds the charts
+library(stringr)    # Shortens song titles for plot labels
+
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.width = 9)
+```
+
+## Summary
+
+This project examines popularity, audio features, and chart movement for 1,060 tracks that appeared on Spotify’s U.S. Top 50. I used R to summarize the distribution of Spotify popularity scores, compare track and artist scores, and measure the relationship between energy and danceability.
+
+The median popularity score was 82, and two songs scored 100: “BIRDS OF A FEATHER” by Billie Eilish and “Beautiful Things” by Benson Boone. Energy and danceability had a weak positive relationship (Pearson’s *r* = 0.24). Individual tracks gained as many as 49 positions in a week at their recorded chart snapshots.
+
+## Purpose
+
+The original proposal asked whether audio features could predict hits. The final project focuses on exploratory analysis of tracks that already appeared on the U.S. chart. This sample supports comparisons within the chart, while evaluating hit prediction would require observations on tracks outside the chart and a separate test set.
+
+1. How are Spotify popularity scores distributed, and which tracks and artist credits have the highest scores?
+2. How closely are energy and danceability related?
+3. Which tracks recorded the largest weekly increases in chart position?
+
+## Data
+
+The U.S. extract contains 1,060 rows and 25 columns, with observed snapshots from October 19, 2023 through June 11, 2025. Each row represents a distinct track in the extract. Spotify popularity is a score from 0 to 100, and daily rank is the track’s position on a chart snapshot.
+
+### Data Dictionary
+
+| Variable Name | Description | Data Type | R Type | Units / Range |
+| :--- | :--- | :--- | :--- | :--- |
+| `spotify_id` | Unique track identifier | Categorical | `character` | N/A |
+| `name` | Song title | Categorical | `character` | N/A |
+| `artists` | Artist(s) performing the track | Categorical | `character` | N/A |
+| `daily_rank` | Current chart position | Numerical | `integer` | 1 to 50 |
+| `daily_movement` | Daily chart position change | Numerical | `integer` | Positions gained/lost |
+| `weekly_movement` | Weekly chart position change | Numerical | `integer` | Positions gained/lost |
+| `country` | Chart geographic region | Categorical | `character` | 2-letter ISO code |
+| `snapshot_date` | Date chart entry was recorded | Date/Time | `Date` | YYYY-MM-DD |
+| `popularity` | Track popularity metric | Numerical | `integer` | Scale (0–100) |
+| `is_explicit` | Explicit lyrics flag | Categorical | `logical` | TRUE / FALSE |
+| `duration_ms` | Track length in milliseconds | Numerical | `integer` | Milliseconds |
+| `album_name` | Album or single title | Categorical | `character` | N/A |
+| `album_release_date` | Release date or available date precision | Date/time | `character` | As supplied |
+| `danceability` | Suitability for dancing based on musical features | Numerical | `numeric` | 0 to 1 |
+| `energy` | Perceived intensity and activity | Numerical | `numeric` | 0 to 1 |
+| `key` | Estimated musical key encoded as a pitch class | Categorical | `integer` | Pitch-class code |
+| `loudness` | Overall track loudness | Numerical | `numeric` | dB |
+| `mode` | Minor or major modality | Categorical | `integer` | 0 = minor, 1 = major |
+| `speechiness` | Presence of spoken words | Numerical | `numeric` | 0 to 1 |
+| `acousticness` | Confidence that the track is acoustic | Numerical | `numeric` | 0 to 1 |
+| `instrumentalness` | Likelihood that the track contains no vocals | Numerical | `numeric` | 0 to 1 |
+| `liveness` | Likelihood of a live audience | Numerical | `numeric` | 0 to 1 |
+| `valence` | Perceived musical positivity | Numerical | `numeric` | 0 to 1 |
+| `tempo` | Estimated track tempo | Numerical | `numeric` | Beats per minute |
+| `time_signature` | Estimated beats per measure | Categorical | `integer` | Beats per measure |
+
+### Missing Values and Cleaning
+
+```{r data-cleaning}
+spotify_df <- read.csv("../Data/spotify_us_songs.csv",
+                       na.strings = c("", "NA"), stringsAsFactors = FALSE)
+spotify_df$snapshot_date <- as.Date(spotify_df$snapshot_date)
+dim(spotify_df)
+kable(head(spotify_df[c("name", "artists", "daily_rank", "snapshot_date", "popularity")]))
+missing_counts <- colSums(is.na(spotify_df))
+kable(data.frame(
+  Variable = names(missing_counts[missing_counts > 0]),
+  Missing = unname(missing_counts[missing_counts > 0])
+))
+```
+
+The supplied CSV was already tidy. Each of its 1,060 track IDs appears once, and each column holds one variable. I parsed the snapshot dates as R dates and treated empty fields as missing. Four album names and four album release dates are missing. Only one of each is missing among rows with daily ranks of 30 or better, the filter used in the earlier draft’s missing-value check. I kept all rows because album information is outside the analyses. The plots and summaries use the full U.S. extract. The top-30 track comparison ranks tracks by popularity score. Daily chart rank and weekly movement are separate metrics.
+
+## Exploratory Analysis
+
+### Popularity Distribution
+
+```{r popularity-histogram}
+ggplot(spotify_df, aes(x = popularity)) +
+  geom_histogram(binwidth = 5, boundary = 0, fill = "#1DB954", color = "white") +
+  theme_minimal() +
+  labs(x = "Spotify popularity score", y = "Number of tracks")
+```
+
+Most popularity scores fall toward the upper end of the scale. The median is 82, and the middle half of the tracks scores between 71 and 88. A tail of low scores brings the mean down to 73.5. Chart inclusion across the study period and the popularity score recorded for each track measure different things.
+
+### Popularity by Explicit Lyrics Flag
+
+```{r popularity-boxplot}
+ggplot(spotify_df, aes(x = factor(is_explicit), y = popularity)) +
+  geom_boxplot(fill = "#1DB954") +
+  theme_minimal() +
+  labs(x = "Explicit lyrics", y = "Spotify popularity score")
+```
+
+The median was 83 for the 555 tracks without an explicit flag and 82 for the 505 explicit tracks. The centers of the two distributions are close, so the explicit flag offers little separation by typical popularity in this sample.
+
+### Artist Average Popularity
+
+```{r artist-popularity, fig.height=7}
+# Calculate average popularity per artist and get the top 25
+top_artists <- spotify_df %>%
+  group_by(artists) %>%
+  summarise(avg_popularity = mean(popularity, na.rm = TRUE),
+            tracks = n()) %>%
+  arrange(desc(avg_popularity), artists) %>%
+  slice_head(n = 25)
+
+# Create the horizontal bar plot
+ggplot(top_artists, aes(x = avg_popularity, y = reorder(artists, avg_popularity))) +
+  geom_col(fill = "#1DB954") +
+  theme_minimal() +
+  labs(
+    title = "Top 25 Artists by Average Popularity",
+    x = "Average Popularity Score",
+    y = "Artist"
+  )
+```
+
+Brenda Lee and sombr tied for the highest average popularity score at 97. That average represents one Brenda Lee track and two sombr tracks, so the ranking is sensitive to how many observations each credit has. Collaborations are grouped under the complete artist credit listed in the CSV.
+
+
+### Audio Feature Correlations
+
+```{r audio-correlations}
+audio_features <- spotify_df %>%
+  select(danceability, energy, loudness, speechiness, acousticness,
+         instrumentalness, liveness, valence, tempo)
+cor_matrix <- cor(audio_features, use = "complete.obs")
+knitr::kable(round(cor_matrix, 2))
+```
+
+The matrix compares pairs of audio features. Energy and danceability have a correlation of 0.24, which is positive but weak.
+
+### Danceability and Energy
+
+```{r energy-danceability}
+ggplot(spotify_df, aes(x = energy, y = danceability)) +
+  geom_point(alpha = 0.5, color = "#1DB954") +
+  geom_smooth(method = "lm", color = "black", se = FALSE) +
+  theme_minimal() +
+  labs(
+    title = "Danceability vs. Energy",
+    x = "Energy Score",
+    y = "Danceability Score"
+  )
+```
+
+The fitted line slopes upward, but tracks with similar energy scores often have very different danceability scores. Energy alone gives limited information about how danceable a track is.
+### Top 30 Tracks by Popularity
+
+```{r top-tracks, fig.height=8}
+# Get the top 30 songs by popularity
+top_songs <- spotify_df %>%
+  arrange(desc(popularity)) %>%
+  slice_head(n = 30)
+
+top_song_features <- top_songs %>%
+  summarise(across(c(popularity, energy, danceability),
+                   list(minimum = ~ min(.x, na.rm = TRUE),
+                        median = ~ median(.x, na.rm = TRUE),
+                        maximum = ~ max(.x, na.rm = TRUE)),
+                   .names = "{.col}_{.fn}"))
+knitr::kable(data.frame(
+  Feature = c("Popularity", "Energy", "Danceability"),
+  Minimum = unlist(top_song_features[endsWith(names(top_song_features), "_minimum")]),
+  Median = unlist(top_song_features[endsWith(names(top_song_features), "_median")]),
+  Maximum = unlist(top_song_features[endsWith(names(top_song_features), "_maximum")])
+), row.names = FALSE, digits = 3)
+
+# Create a horizontal bar chart
+ggplot(top_songs, aes(x = popularity, y = reorder(make.unique(name), popularity))) +
+  geom_col(fill = "#1DB954") +
+  theme_minimal() +
+  labs(
+    title = "Top 30 Songs by Popularity",
+    x = "Popularity Score",
+    y = "Song Name"
+  )
+```
+
+The 30 selected tracks scored between 95 and 100. “BIRDS OF A FEATHER” and “Beautiful Things” shared the maximum score. The group had median energy of 0.65 and median danceability of 0.69, with wide ranges on both measures. Some tracks tied at the cutoff of 95, so the selection retains their input order.
+
+### Weekly Chart Movement
+
+```{r weekly-movement, fig.height=7}
+
+# Get the top 25 songs with the highest positive weekly movement
+top_weekly <- spotify_df %>%
+  arrange(desc(weekly_movement)) %>%
+  slice_head(n = 25) %>%
+  mutate(short_name = str_trunc(name, 30))
+
+# Create a horizontal bar chart
+ggplot(top_weekly, aes(x = weekly_movement, y = reorder(make.unique(short_name), weekly_movement))) +
+  geom_col(fill = "#1DB954") +
+  theme_minimal() +
+  labs(
+    title = "Top 25 Songs by Weekly Movement",
+    x = "Weekly Movement (Positions Gained)",
+    y = "Song Name"
+  )
+
+```
+
+“Manchild,” “twilight zone,” “squabble up,” and “CARNIVAL” each gained 49 positions, the largest weekly gain recorded in the extract. These gains come from the tracks’ individual chart snapshots, which can fall on different dates. The bars measure positions gained, while the popularity charts measure scores on a 0–100 scale.
+
+
+## Results
+
+### Analysis Method & Reasoning
+To evaluate the dataset, we utilized data manipulation functions from `dplyr` (such as `group_by()` and `summarize()`) to calculate average popularity for each credited artist or collaboration. We ranked weekly chart movement directly for individual tracks. We also fitted a linear regression model (`geom_smooth(method = "lm")`) to examine the relationship between continuous audio features like danceability and energy. The fitted line shows the direction of the relationship, and the Pearson correlation matrix summarizes the strength of linear relationships between audio features.
+
+### Overall Findings
+* **Audio Feature Correlation:** The scatter plot and regression line between danceability and energy demonstrate a slight positive trend, indicating that tracks with higher energy scores tend to have higher danceability ratings. The Pearson correlation is `r round(cor_matrix["energy", "danceability"], 2)`.
+* **Artist Popularity:** Brenda Lee and sombr shared the highest sample average of 97. The number of tracks behind an artist’s average matters when comparing these rankings.
+* **Chart Movement:** The weekly movement chart identifies the tracks with the largest recorded gains in position.
+
+## Conclusions
+
+### Summary of Findings
+The U.S. sample shows differences in track popularity and average popularity by artist credit, plus a slight positive relationship between energy and danceability. The audio-feature comparison describes how those two scores vary together. Estimating their effect on chart performance would require a separate analysis.
+
+### Study Limitations
+* **Small Sample Scope:** The extract covers tracks that appeared on the U.S. Top 50 during the observed period. The results describe this chart sample.
+* **Missing Variables:** Key external marketing metrics (such as social media promotion or playlist placements) were not included in the dataset.
+
+### Future Work
+Future iterations of this project will expand the sample size to include historical multi-year data, run formal correlation matrix significance tests, and build a predictive machine learning model to forecast track success.
+
+## References
+* **Data Source:** [Top Spotify Songs in 73 Countries (Daily Updated)](https://www.kaggle.com/datasets/asaniczka/top-spotify-songs-in-73-countries-daily-updated), Kaggle. Analysis uses a U.S. extract.
+* **R Packages:** Wickham et al., (2019). *Welcome to the tidyverse*. Journal of Open Source Software.
